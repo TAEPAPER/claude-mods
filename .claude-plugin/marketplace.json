@@ -1,0 +1,12 @@
+{
+  "name": "taepaper-mods",
+  "description": "TAEPAPER가 직접 만든 Claude 데스크톱 mod 모음",
+  "owner": { "name": "TAEPAPER", "url": "https://github.com/TAEPAPER" },
+  "plugins": [
+    {
+      "name": "todo",
+      "source": "./todo",
+      "description": "프로젝트별 할 일 패널 (/todo), 세션 간 실시간 동기화"
+    }
+  ]
+}
