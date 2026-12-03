@@ -1,6 +1,6 @@
 {
   "name": "todo",
-  "version": "0.7.0",
+  "version": "0.8.1",
   "description": "직접 만든 프로젝트별 할 일 패널 (/todo), 세션 간 실시간 동기화",
   "license": "MIT",
   "types": "./types/index.d.ts"

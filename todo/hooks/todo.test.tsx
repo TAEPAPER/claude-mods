@@ -2,6 +2,8 @@ import { expect, test } from 'claude-code/testing'
 
 import {
   addItem,
+  archiveDone,
+  loadArchive,
   changeProject,
   clearDone,
   createProject,
@@ -48,10 +50,10 @@ const BAND = {
 } as const
 
 // 예전 버전이 폴더 경로로 만든 키도 섞여 있다
-const OLD_KEY = 'c:/users/me/projects/my-app'
+const OLD_KEY = 'c:/users/me/projects/ibreeder2026'
 const PROJECTS = {
   [OLD_KEY]: {
-    name: 'my-app',
+    name: 'ibreeder2026',
     items: [
       { id: 'a', text: '9-10시 배포 작업', isDone: false, createdAt: NOW },
       { id: 'b', text: '메일 답장', isDone: true, createdAt: NOW - 86_400_000, doneAt: NOW },
@@ -95,7 +97,7 @@ test('프로젝트 만들기: 같은 이름(대소문자 무시)이면 기존 �
   expect(made.next['tims']?.name).toBe('Tims')
   expect(made.next['tims']?.items.length).toBe(0)
   // 예전 폴더 키 프로젝트도 이름으로 찾는다
-  expect(createProject(PROJECTS, 'MY-APP').key).toBe(OLD_KEY)
+  expect(createProject(PROJECTS, 'IBREEDER2026').key).toBe(OLD_KEY)
   expect(createProject(PROJECTS, '   ').key).toBe(undefined)
   expect(findProject(PROJECTS, 'Pepper')).toBe('pepper')
 })
@@ -123,9 +125,9 @@ test('예전 하나짜리 목록은 기본 프로젝트로 옮긴다', () => {
 
 test('고르기 목록과 요약은 이름순', () => {
   const opts = projectOptions(PROJECTS)
-  expect(opts[0]?.label).toBe('my-app · 1')
+  expect(opts[0]?.label).toBe('ibreeder2026 · 1')
   expect(opts[1]?.label).toBe('pepper · 1')
-  expect(listSummary(PROJECTS)).toBe('my-app 1개 · pepper 1개')
+  expect(listSummary(PROJECTS)).toBe('ibreeder2026 1개 · pepper 1개')
   expect(listSummary({})).toBe('프로젝트가 없어요')
 })
 
@@ -142,7 +144,7 @@ test('패널 전체 보기: 프로젝트 고르기·만들기, 할 일 입력, �
   expect((await ui.find({ type: 'Input', key: 'project-0' })) !== undefined).toBe(true)
   expect((await ui.find({ type: 'Input', key: 'new-0' })) !== undefined).toBe(true)
   expect((await ui.find({ type: 'Button', key: 'delete-project' })) !== undefined).toBe(true)
-  expect((await ui.find({ type: 'Text', text: /my-app · 1/ })) !== undefined).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /ibreeder2026 · 1/ })) !== undefined).toBe(true)
   expect((await ui.find({ type: 'Text', text: /pepper · 1/ })) !== undefined).toBe(true)
   expect((await ui.find({ type: 'Text', text: /API 문서 정리/ })) !== undefined).toBe(true)
   expect((await ui.find({ type: 'Text', text: /남은 일 2 \/ 전체 3/ })) !== undefined).toBe(true)
@@ -186,7 +188,7 @@ test('입력창 위 줄: 고른 프로젝트 진행 상황', async ($, on) => {
   on('clock.now', () => ({ value: NOW }))
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /^1\/2$/ })) !== undefined).toBe(true)
-  expect((await ui.find({ type: 'Text', text: /my-app/ })) !== undefined).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /ibreeder2026/ })) !== undefined).toBe(true)
   expect((await ui.find({ type: 'Text', text: /다음: 9-10시 배포 작업/ })) !== undefined).toBe(true)
   await ui.unmount()
 })
@@ -236,8 +238,8 @@ test('패널: 고치는 중인 줄은 입력칸과 취소', async ($, on) => {
 
 test('합치기: 같은 이름 프로젝트는 할 일을 합치고, 같은 id 는 하나만, 다른 프로젝트는 그대로', () => {
   const other = {
-    my-app: {
-      name: 'MY-APP',
+    ibreeder2026: {
+      name: 'IBREEDER2026',
       items: [
         { id: 'a', text: '9-10시 배포 작업', isDone: false, createdAt: NOW },
         { id: 'c', text: '새 일', isDone: false, createdAt: NOW },
@@ -246,10 +248,31 @@ test('합치기: 같은 이름 프로젝트는 할 일을 합치고, 같은 id �
     tims: { name: 'tims', items: [{ id: 't', text: '사업회고', isDone: false, createdAt: NOW }] },
   }
   const merged = mergeProjects(PROJECTS, other)
-  // 예전 폴더 키 my-app 에 합쳐짐: a 는 이미 있어서 하나, c 가 더해짐
+  // 예전 폴더 키 ibreeder2026 에 합쳐짐: a 는 이미 있어서 하나, c 가 더해짐
   expect(merged[OLD_KEY]?.items.map(i => i.id)).toEqual(['a', 'b', 'c'])
   expect(merged['tims']?.items.length).toBe(1)
   expect(merged['pepper']?.items.length).toBe(1)
   expect(Object.keys(merged).length).toBe(3)
   expect(mergeProjects(PROJECTS, {})).toEqual(PROJECTS)
+})
+
+test('완료 항목 지우기는 보관함으로: 목록에선 빠지고 원래 프로젝트 이름과 함께 남는다', () => {
+  const r = archiveDone(PROJECTS, [OLD_KEY, 'pepper'], [], NOW)
+  expect(r.projects[OLD_KEY]?.items.map(i => i.id)).toEqual(['a'])
+  expect(r.archive.length).toBe(1)
+  expect(r.archive[0]?.text).toBe('메일 답장')
+  expect(r.archive[0]?.project).toBe('ibreeder2026')
+  expect(r.archive[0]?.doneAt).toBe(NOW)
+  expect(r.archive[0]?.archivedAt).toBe(NOW)
+  // 이미 있던 보관함 뒤에 붙는다
+  const again = archiveDone(r.projects, [OLD_KEY], r.archive, NOW)
+  expect(again.archive.length).toBe(1)
+  expect(loadArchive([{ id: 'x', text: 'y', isDone: true, createdAt: 1, project: 'p' }, { bad: 1 }]).length).toBe(1)
+})
+
+test('패널 위에 관리 사이트 링크', async ($, on) => {
+  const ui = await mount($, on, STATE)
+  const link = await ui.find({ type: 'Link' })
+  expect(link !== undefined).toBe(true)
+  await ui.unmount()
 })

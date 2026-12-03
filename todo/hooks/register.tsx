@@ -8,6 +8,9 @@ import type { TodoItem, TodoProjects } from '../types'
 
 const PANE = 'todo'
 const MAX = 200
+// 할 일 관리 사이트 (~/.claude/todo/app/server.py, Windows 시작 때 자동 실행)
+// 데스크톱 앱은 https: 나 http://localhost 링크만 열어 주므로 127.0.0.1 대신 localhost
+const SITE_URL = 'http://localhost:8765'
 const OFFSET = 9 * 3_600_000 // 한국 시간
 // 패널에서 모든 프로젝트를 한꺼번에 보는 보기
 const ALL = '__all__'
@@ -56,6 +59,34 @@ export const toggleItem = (list: TodoItem[], id: string, now: number): TodoItem[
   list.map(i => (i.id === id ? { ...i, isDone: !i.isDone, doneAt: i.isDone ? undefined : now } : i))
 export const removeItem = (list: TodoItem[], id: string): TodoItem[] => list.filter(i => i.id !== id)
 export const clearDone = (list: TodoItem[]): TodoItem[] => list.filter(i => !i.isDone)
+
+// 보관된 할 일: 원래 프로젝트 이름과 보관한 때를 함께 둔다
+export type ArchivedItem = TodoItem & { project: string; archivedAt?: number }
+type SavedParts = { projects: TodoProjects; archive?: ArchivedItem[] }
+const MAX_ARCHIVE = 5000
+
+export const loadArchive = (v: unknown): ArchivedItem[] =>
+  Array.isArray(v)
+    ? v.filter((i): i is ArchivedItem => isItem(i) && typeof (i as ArchivedItem).project === 'string')
+    : []
+
+// keys 프로젝트들의 완료 항목을 목록에서 빼서 보관함 뒤에 붙인다
+export const archiveDone = (
+  all: TodoProjects,
+  keys: string[],
+  archive: ArchivedItem[],
+  now?: number,
+): { projects: TodoProjects; archive: ArchivedItem[] } => {
+  const moved: ArchivedItem[] = []
+  let next = all
+  for (const k of keys) {
+    const p = next[k]
+    if (!p) continue
+    for (const i of p.items) if (i.isDone) moved.push({ ...i, project: p.name, ...(now ? { archivedAt: now } : {}) })
+    next = changeProject(next, k, clearDone)
+  }
+  return { projects: next, archive: [...archive, ...moved].slice(-MAX_ARCHIVE) }
+}
 // 글만 고친다 (완료 여부·적은 시각은 그대로). 빈 글이면 바꾸지 않는다
 export const editItem = (list: TodoItem[], id: string, text: string): TodoItem[] => {
   const t = text.trim()
@@ -124,7 +155,7 @@ export const projectKeys = (all: TodoProjects) =>
 export const projectOptions = (all: TodoProjects) =>
   projectKeys(all).map(k => ({ value: k, label: `${all[k]?.name ?? k} · ${leftOf(all, k)}` }))
 
-// '/todo list' 요약: 'my-app 3개 · blog 1개'
+// '/todo list' 요약: 'ibreeder 3개 · pepper 1개'
 export const listSummary = (all: TodoProjects) =>
   projectKeys(all)
     .map(k => `${all[k]?.name} ${leftOf(all, k)}개`)
@@ -177,8 +208,11 @@ let filePath = ''
 
 class BrokenFile extends Error {}
 
-// 파일의 최신 값. 다른 세션이 방금 쓴 것도 들어 있다. 깨진 파일이면 BrokenFile
-async function latest($: EngineInterface): Promise<TodoProjects> {
+// 파일 전체 (projects 말고도 관리 사이트가 쓰는 archive 등이 있으니 통째로 다룬다)
+type TodoFile = Record<string, unknown>
+
+// 파일의 최신 내용. 다른 세션·관리 사이트가 방금 쓴 것도 들어 있다. 깨진 파일이면 BrokenFile
+async function readFile($: EngineInterface): Promise<TodoFile> {
   if (!filePath || !(await $.fs.exists(filePath))) return {}
   const raw = await $.fs.read(filePath)
   const text = typeof raw === 'string' ? raw : ''
@@ -189,19 +223,23 @@ async function latest($: EngineInterface): Promise<TodoProjects> {
   } catch {
     throw new BrokenFile(filePath)
   }
-  const p = parsed as { projects?: unknown }
-  return loadProjects(p?.projects ?? parsed, undefined)
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as TodoFile) : {}
+}
+
+async function latest($: EngineInterface): Promise<TodoProjects> {
+  return loadProjects((await readFile($)).projects, undefined)
 }
 
 let lastSeen = ''
 let warned = false
 let lastSaveOk = false
 
-// 파일을 다시 읽어 바꾸고 저장한 뒤 화면 상태에 반영한다 (다른 세션이 쓴 걸 덮어쓰지 않게)
-async function saveProjects($: EngineInterface, fn: (all: TodoProjects) => TodoProjects) {
-  let cur: TodoProjects
+// 파일을 다시 읽어 바꾸고 저장한 뒤 화면 상태에 반영한다 (다른 세션이 쓴 걸 덮어쓰지 않게).
+// projects 말고 파일에 있던 다른 내용(archive 등)은 그대로 둔다
+async function saveFile($: EngineInterface, fn: (projects: TodoProjects, archive: ArchivedItem[]) => SavedParts) {
+  let doc: TodoFile
   try {
-    cur = await latest($)
+    doc = await readFile($)
   } catch (err) {
     if (!(err instanceof BrokenFile)) throw err
     // 깨진 파일은 덮어쓰지 않는다
@@ -210,13 +248,21 @@ async function saveProjects($: EngineInterface, fn: (all: TodoProjects) => TodoP
     lastSaveOk = false
     return read($, projects)
   }
-  const next = fn(cur)
-  await $.fs.write(filePath, JSON.stringify({ version: 1, projects: next }, null, 2))
+  const cur = loadProjects(doc.projects, undefined)
+  const archive = loadArchive(doc.archive)
+  const out = fn(cur, archive)
+  await $.fs.write(
+    filePath,
+    JSON.stringify({ ...doc, version: 1, projects: out.projects, archive: out.archive ?? archive }, null, 2),
+  )
   lastSaveOk = true
-  await update($, projects, () => next)
-  lastSeen = JSON.stringify(next)
-  return next
+  await update($, projects, () => out.projects)
+  lastSeen = JSON.stringify(out.projects)
+  return out.projects
 }
+
+const saveProjects = ($: EngineInterface, fn: (all: TodoProjects) => TodoProjects) =>
+  saveFile($, all => ({ projects: fn(all) }))
 
 // 2초마다 파일을 보고, 다른 세션이 바꿨으면 화면에 반영한다
 const SYNC_MS = 2000
@@ -375,8 +421,9 @@ export const register: Register = on => {
     const name = all[key]?.name
     if (arg === 'clear' || arg === '비우기') {
       const before = (all[key]?.items ?? []).length
-      const after = (await change($, clearDone, key)).length
-      return { text: `${name}: 완료한 할 일 ${before - after}개를 지웠어요` }
+      const now = await $.clock.now()
+      const after = ((await saveFile($, (a, ar) => archiveDone(a, [key], ar, now)))[key]?.items ?? []).length
+      return { text: `${name}: 완료한 할 일 ${before - after}개를 목록에서 뺐어요 (완료 기록엔 남아요)` }
     }
     const list = await add($, arg, key)
     const left = list.filter(i => !i.isDone).length
@@ -385,7 +432,7 @@ export const register: Register = on => {
 
   // 패널: 보기 → 진행 숫자 → 프로젝트 고르기·만들기 → 할 일 입력 → 목록
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Input, Select } = $.ui.resolve({ ...e, surface: e.surface })
+    const { Box, Text, Button, Input, Select, Link } = $.ui.resolve({ ...e, surface: e.surface })
     const all = await read($, projects)
     const viewKey = await read($, view)
     const sel = pickSelected(all, await read($, selected))
@@ -518,6 +565,10 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" paddingX={2} paddingY={1} gap={1}>
+        {/* 내 PC 의 할 일 관리 사이트 (Windows 시작 때 자동으로 켜져 있다) */}
+        <Box flexDirection="row" justifyContent="flex-end">
+          <Link href={SITE_URL} label="🌐 관리 사이트" />
+        </Box>
         {keys.length > 0 && (
           <Box flexDirection="column">
             <Select
@@ -604,7 +655,8 @@ export const register: Register = on => {
               plain
               dimColor
               onPress={() => {
-                void saveProjects($, a => shownKeys.reduce((acc, k) => changeProject(acc, k, clearDone), a))
+                // 영구 삭제가 아니라 보관함으로 (관리 사이트 완료 기록에 남는다)
+                void $.clock.now().then(now => saveFile($, (a, ar) => archiveDone(a, shownKeys, ar, now)))
               }}
             />
           </Box>
